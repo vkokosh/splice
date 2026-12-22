@@ -15,6 +15,7 @@ import org.lfdecentralizedtrust.splice.scan.config.{
   AnalyzableTimeWindowConfig,
   BulkStorageBackfillingConfig,
   BulkStorageConfig,
+  ScanCredentialStoreConfig,
   CantonBftPeerConfig,
   MediatorVerdictIngestionConfig,
   ScanAppBackendConfig,
@@ -531,6 +532,8 @@ object SpliceConfig {
     implicit val tokenStandardSettlementConfigReader
         : ConfigReader[TokenStandardConfig.SettlementConfig] =
       deriveReader[TokenStandardConfig.SettlementConfig]
+    implicit val scanCredentialStoreConfigReader: ConfigReader[ScanCredentialStoreConfig] =
+      deriveReader[ScanCredentialStoreConfig]
     implicit val bulkStorageBackfillingConfigReader: ConfigReader[BulkStorageBackfillingConfig] =
       deriveReader[BulkStorageBackfillingConfig]
     implicit val bulkStorageConfigReader: ConfigReader[BulkStorageConfig] =
@@ -1111,6 +1114,8 @@ object SpliceConfig {
     implicit val tokenStandardSettlementConfigWriter
         : ConfigWriter[TokenStandardConfig.SettlementConfig] =
       deriveWriter[TokenStandardConfig.SettlementConfig]
+    implicit val scanCredentialStoreConfigWriter: ConfigWriter[ScanCredentialStoreConfig] =
+      deriveWriter[ScanCredentialStoreConfig]
     implicit val bulkStorageBackfillingConfigWriter: ConfigWriter[BulkStorageBackfillingConfig] =
       deriveWriter[BulkStorageBackfillingConfig]
     implicit val BulkStorageConfigWriter: ConfigWriter[BulkStorageConfig] =

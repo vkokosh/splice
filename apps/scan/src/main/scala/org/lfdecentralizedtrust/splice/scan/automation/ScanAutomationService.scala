@@ -14,6 +14,7 @@ import org.lfdecentralizedtrust.splice.automation.{
 import org.lfdecentralizedtrust.splice.config.UpgradesConfig
 import org.lfdecentralizedtrust.splice.environment.{
   PackageVersionSupport,
+  ParticipantAdminConnection,
   RetryProvider,
   SpliceLedgerClient,
 }
@@ -23,6 +24,7 @@ import org.lfdecentralizedtrust.splice.store.{DomainTimeSynchronization, UpdateH
 import org.lfdecentralizedtrust.splice.scan.store.{
   AcsSnapshotStore,
   AppActivityStore,
+  CredentialStoreTimeModel,
   ScanCredentialStore,
   ScanRewardsReferenceStore,
   ScanStore,
@@ -34,7 +36,7 @@ import org.lfdecentralizedtrust.splice.util.TemplateJsonDecoder
 import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.resource.DbStorage
 import com.digitalasset.canton.time.Clock
-import com.digitalasset.canton.topology.PartyId
+import com.digitalasset.canton.topology.{PartyId, SynchronizerId}
 import io.opentelemetry.api.trace.Tracer
 import org.lfdecentralizedtrust.splice.scan.config.ScanStorageConfigs.scanStorageConfigV1
 
@@ -143,6 +145,20 @@ class ScanAutomationService(
         triggerContext.retryProvider,
         packageVersionSupport,
         triggerContext.loggerFactory,
+      )
+    )
+
+  def registerCredentialStoreToleranceTrigger(
+      timeModel: CredentialStoreTimeModel,
+      participantAdminConnection: ParticipantAdminConnection,
+      synchronizerId: SynchronizerId,
+  ): Unit =
+    registerTrigger(
+      new CredentialStoreToleranceTrigger(
+        timeModel,
+        participantAdminConnection,
+        synchronizerId,
+        triggerContext,
       )
     )
 

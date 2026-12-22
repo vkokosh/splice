@@ -45,6 +45,21 @@ final case class BulkStorageBackfillingConfig(
     pageSize: Int = Limit.DefaultMaxPageSize,
 )
 
+/** Config of the Scan store of credential records. */
+final case class ScanCredentialStoreConfig(
+    /** Scan answers only up to publishedUntil, the processed time minus this margin. It must be at
+      * least the synchronizer's dynamic parameter ledgerTimeRecordTimeTolerance, otherwise Scan
+      * answers 503 and logs an error. Operators raise it on every Scan before the tolerance is raised.
+      */
+    toleranceMargin: NonNegativeFiniteDuration = NonNegativeFiniteDuration.ofMinutes(2),
+    /** How long archived records are kept before publishedUntil: the 7 days of /events plus 1 day.
+      * Used by the pruning trigger.
+      */
+    archiveRetention: NonNegativeFiniteDuration = NonNegativeFiniteDuration.ofDays(8),
+    /** The maximal number of archived records that one pruning step deletes. */
+    pruneBatchSize: Int = 1000,
+)
+
 final case class BulkStorageConfig(
     /** When new snapshot is not yet available, how long to wait for a new one. */
     snapshotPollingInterval: NonNegativeFiniteDuration = NonNegativeFiniteDuration.ofSeconds(30),
@@ -129,6 +144,7 @@ case class ScanAppBackendConfig(
     txLogStoreDescriptorUserVersion: Option[Long] = None,
     activityIngestionUserVersion: Option[Long] = None,
     bulkStorage: BulkStorageConfig = BulkStorageConfig(),
+    credentialStore: ScanCredentialStoreConfig = ScanCredentialStoreConfig(),
     tokenStandardSettlement: TokenStandardConfig.SettlementConfig =
       TokenStandardConfig.SettlementConfig(),
     publicUrl: Option[Uri] = None,
