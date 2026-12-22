@@ -12,13 +12,18 @@ package org.lfdecentralizedtrust.splice.store.db
   * @param keepShortLivedRecords Whether records created and archived within one transaction tree or
   *                              one ingestion batch are inserted and moved to the archive, instead
   *                              of being skipped.
+  * @param filterRows Optional filter rows that are stored per ACS row in a separate table and moved
+  *                   to a filter archive table together with the ACS row. Requires storeArchivedAtLet.
   */
 case class AcsArchiveConfig(
     archiveTableName: String,
     baseColumns: String,
     storeArchivedAtLet: Boolean = false,
     keepShortLivedRecords: Boolean = false,
-)
+    filterRows: Option[AcsFilterRowsConfig] = None,
+) {
+  require(filterRows.isEmpty || storeArchivedAtLet, "filter rows need storeArchivedAtLet")
+}
 
 object AcsArchiveConfig {
 
@@ -38,3 +43,17 @@ object AcsArchiveConfig {
       else defaultBaseColumns + indexColumns.mkString(", ", ", ", ""),
     )
 }
+
+/** Configuration for rows that are stored per ACS row in a separate table, keyed by
+  * `record_event_number` (the `event_number` of the ACS row), together with `store_id`,
+  * `migration_id` and the given columns. When the ACS row is archived, its filter rows are moved
+  * to the archive table, which has the same columns plus `archived_at_let`.
+  * @param tableName The table holding the filter rows of active ACS rows.
+  * @param archiveTableName The table holding the filter rows of archived ACS rows.
+  * @param columnNames The columns, in the order of the values given by `AcsRowData.filterRows`.
+  */
+final case class AcsFilterRowsConfig(
+    tableName: String,
+    archiveTableName: String,
+    columnNames: Seq[String],
+)

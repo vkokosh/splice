@@ -1166,7 +1166,8 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
             "clearDataForCurrentMigrationId.deleteAcs",
           )
         nArchive <- acsArchiveConfigOpt match {
-          case Some(AcsArchiveConfig(archiveTableName, _, _, _)) =>
+          case Some(config) =>
+            val archiveTableName = config.archiveTableName
             storage.update(
               sqlu"delete from #$archiveTableName where store_id = $acsStoreId and migration_id = $domainMigrationId",
               "clearDataForCurrentMigrationId.deleteArchive",
@@ -1521,6 +1522,7 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
         val joinedAcsTableValues = acsTableValues.reduceLeft(_ ++ sql"," ++ _)
         // column names are hardcoded so they can be raw-interpolated
         val acsIndexColumnNames = mkIndexColumnNames(contractFilter.getAcsIndexColumnNames)
+        val filterRowsConfigOpt = acsArchiveConfigOpt.flatMap(_.filterRows)
         val interfaceViewsIndexColumnNames = mkIndexColumnNames(
           contractFilter.getInterfaceViewsIndexColumnNames
         )
@@ -1543,6 +1545,12 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
               insertValue.interfaceViews(eventNumber)
             }
           }
+          filterRowsValues = insertValues.toList.flatMap { case (contractId, insertValue) =>
+            // Same reasoning as for the interface views: rows of a conflicting contract exist already.
+            rawContractIdToEventNumberMap.get(contractId).toList.flatMap { eventNumber =>
+              insertValue.filterRows(eventNumber)
+            }
+          }
           joinedInterfaceViewsValues = interfaceViewsValues.reduceLeftOption(_ ++ sql"," ++ _)
           _ <- joinedInterfaceViewsValues match {
             case None => // no interfaces to insert
@@ -1551,6 +1559,15 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
               (sql"""
                 insert into #$interfaceViewsTableName(acs_event_number, interface_id_package_id, interface_id_qualified_name, interface_view #$interfaceViewsIndexColumnNames)
                 values """ ++ interfaceViewValues ++ onConflictDoNothingClause).toActionBuilder.asUpdate
+          }
+          _ <- (filterRowsConfigOpt, filterRowsValues.reduceLeftOption(_ ++ sql"," ++ _)) match {
+            case (Some(filterRowsConfig), Some(joinedFilterRowsValues)) =>
+              val filterTable = filterRowsConfig.tableName
+              val filterColumnNames = filterRowsConfig.columnNames.mkString(", ")
+              (sql"""
+                insert into #$filterTable(store_id, migration_id, record_event_number, #$filterColumnNames)
+                values """ ++ joinedFilterRowsValues).toActionBuilder.asUpdate
+            case _ => DBIO.successful(0)
           }
         } yield {
           val events = entries.map(_.createdEvent).toIterable
@@ -1563,6 +1580,7 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
     case class InsertValues(
         acsTable: SQLActionBuilderChain,
         interfaceViews: Long => Seq[SQLActionBuilderChain],
+        filterRows: Long => Seq[SQLActionBuilderChain],
     )
     private def getInsertValues(
         entry: AcsInsertEntry
@@ -1603,6 +1621,7 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
                 val indexColumnNameValues = getIndexColumnValues(interfaceRow.indexColumns)
                 (sql"($eventNumber, $interfaceIdPackageId, $interfaceIdQualifiedName, $viewJson " ++ indexColumnNameValues ++ sql")")
               },
+            filterRows = mkFilterRows(rowData),
           )
         case (None, Some(rowData)) =>
           InsertValues(
@@ -1612,6 +1631,7 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
               getIndexColumnValues(rowData.indexColumns),
             ),
             interfaceViews = _ => Seq.empty,
+            filterRows = mkFilterRows(Some(rowData)),
           )
         case _ =>
           val errMsg =
@@ -1620,6 +1640,16 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
           throw new IllegalArgumentException(errMsg)
       }
     }
+
+    // Only generates SQL when the store has filter rows configured.
+    private def mkFilterRows(
+        rowData: Option[AcsRowData]
+    ): Long => Seq[SQLActionBuilderChain] =
+      if (acsArchiveConfigOpt.exists(_.filterRows.isDefined)) { eventNumber =>
+        rowData.toList.flatMap(_.filterRows).map { row =>
+          sql"($acsStoreId, $domainMigrationId, $eventNumber" ++ getIndexColumnValues(row) ++ sql")"
+        }
+      } else _ => Seq.empty
 
     private def insertContractValues(
         rowData: AcsRowData,
@@ -1648,7 +1678,9 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
         case Some(deletes) =>
           DBIO.sequence(deletes.grouped(ingestionConfig.maxDeletesPerStatement).map { deletes =>
             val performDeleteSql = acsArchiveConfigOpt match {
-              case Some(AcsArchiveConfig(archiveTableName, baseColumns, true, _)) =>
+              case Some(config) if config.storeArchivedAtLet =>
+                val archiveTableName = config.archiveTableName
+                val baseColumns = config.baseColumns
                 val values = deletes.map { d =>
                   val cid = lengthLimited(d.evt.getContractId)
                   val archivedAt = CantonTimestamp.assertFromInstant(d.recordTime).toMicros
@@ -1656,7 +1688,9 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
                   sql"($cid, $archivedAt, $archivedAtLet)"
                 }
                 val valuesClause = sqlCommaSeparated(values)
-                (sql"""
+                config.filterRows match {
+                  case None =>
+                    (sql"""
                   WITH deleted AS (
                     DELETE FROM #$acsTableName
                     USING (VALUES """ ++ valuesClause ++ sql""") AS at(cid, archived_at, archived_at_let)
@@ -1669,7 +1703,50 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
                   SELECT * FROM deleted
                   RETURNING contract_id
                 """).toActionBuilder.as[String]
-              case Some(AcsArchiveConfig(archiveTableName, baseColumns, false, _)) =>
+                  case Some(filterRows) =>
+                    // Data-modifying CTEs all run on the same snapshot, so the explicit delete of the
+                    // filter rows does not depend on the cascade from the ACS row. The foreign key of
+                    // the archived filter rows is checked at the end of the statement, when the
+                    // archived record exists.
+                    val filterTable = filterRows.tableName
+                    val filterArchiveTable = filterRows.archiveTableName
+                    val filterColumns = filterRows.columnNames.map(c => s"f.$c").mkString(", ")
+                    val filterColumnNames = filterRows.columnNames.mkString(", ")
+                    (sql"""
+                  WITH vals AS (
+                    SELECT * FROM (VALUES """ ++ valuesClause ++ sql""") AS v(cid, archived_at, archived_at_let)
+                  ),
+                  deleted_filter_rows AS (
+                    DELETE FROM #$filterTable AS f
+                    USING #$acsTableName AS a, vals AS at
+                    WHERE a.store_id = $acsStoreId
+                      AND a.migration_id = $domainMigrationId
+                      AND a.contract_id = at.cid
+                      AND f.record_event_number = a.event_number
+                      AND f.store_id = $acsStoreId
+                      AND f.migration_id = $domainMigrationId
+                    RETURNING f.store_id, f.migration_id, f.record_event_number, #$filterColumns, at.archived_at_let
+                  ),
+                  archived_filter_rows AS (
+                    INSERT INTO #$filterArchiveTable (store_id, migration_id, record_event_number, #$filterColumnNames, archived_at_let)
+                    SELECT * FROM deleted_filter_rows
+                  ),
+                  deleted AS (
+                    DELETE FROM #$acsTableName
+                    USING vals AS at
+                    WHERE store_id = $acsStoreId
+                      AND migration_id = $domainMigrationId
+                      AND #$acsTableName.contract_id = at.cid
+                    RETURNING #$baseColumns, at.archived_at, at.archived_at_let
+                  )
+                  INSERT INTO #$archiveTableName (#$baseColumns, archived_at, archived_at_let)
+                  SELECT * FROM deleted
+                  RETURNING contract_id
+                """).toActionBuilder.as[String]
+                }
+              case Some(config) =>
+                val archiveTableName = config.archiveTableName
+                val baseColumns = config.baseColumns
                 val valuesPairs = deletes.map { d =>
                   val cid = lengthLimited(d.evt.getContractId)
                   val archivedAt = CantonTimestamp.assertFromInstant(d.recordTime).toMicros

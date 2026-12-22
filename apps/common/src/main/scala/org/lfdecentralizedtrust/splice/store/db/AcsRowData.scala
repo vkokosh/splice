@@ -22,6 +22,11 @@ trait AcsRowData {
   val createdAt: Instant
   def contractExpiresAt: Option[Timestamp]
   def indexColumns: Seq[(String, IndexColumnValue[?])]
+
+  /** One entry per filter row; each row gives the values for `AcsFilterRowsConfig.columnNames`, in that order.
+    * Only used when the store's archive config has `filterRows`.
+    */
+  def filterRows: Seq[Seq[(String, IndexColumnValue[?])]] = Seq.empty
 }
 
 object AcsRowData {
