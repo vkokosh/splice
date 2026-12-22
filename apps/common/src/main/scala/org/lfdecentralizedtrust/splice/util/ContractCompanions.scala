@@ -10,6 +10,10 @@ import com.daml.ledger.javaapi.data.codegen.{
   DamlRecord,
   Contract as JavaGenContract,
 }
+import org.lfdecentralizedtrust.splice.codegen.java.splice.api.credential.{
+  recordv1,
+  registrypublicationv1,
+}
 import org.lfdecentralizedtrust.splice.codegen.java.splice.api.featuredapprightv1
 import org.lfdecentralizedtrust.splice.codegen.java.splice.api.featuredapprightv2
 import org.lfdecentralizedtrust.splice.codegen.java.splice.api.rewardassignmentv1
@@ -86,6 +90,8 @@ object ContractCompanions {
     featuredapprightv2.FeaturedAppRight.INTERFACE,
     rewardassignmentv1.RewardCoupon.INTERFACE,
     transfereventsv2.EventLog.INTERFACE,
+    recordv1.Credential.INTERFACE,
+    registrypublicationv1.CredentialFactory.INTERFACE,
   )
 
   private def templatesMatch(id: Identifier, qualifiedName: QualifiedName) =
