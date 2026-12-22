@@ -9,11 +9,15 @@ package org.lfdecentralizedtrust.splice.store.db
   * @param storeArchivedAtLet Whether to also store the ledger effective time of the archiving
   *                           transaction, in the column archived_at_let, next to its record time
   *                           in archived_at.
+  * @param keepShortLivedRecords Whether records created and archived within one transaction tree or
+  *                              one ingestion batch are inserted and moved to the archive, instead
+  *                              of being skipped.
   */
 case class AcsArchiveConfig(
     archiveTableName: String,
     baseColumns: String,
     storeArchivedAtLet: Boolean = false,
+    keepShortLivedRecords: Boolean = false,
 )
 
 object AcsArchiveConfig {

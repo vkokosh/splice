@@ -3,6 +3,7 @@
 
 package org.lfdecentralizedtrust.splice.store.db
 
+import cats.data.NonEmptyList
 import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.data.CantonTimestamp
@@ -14,6 +15,10 @@ import com.digitalasset.daml.lf.data.Time.Timestamp
 import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.AppRewardCoupon
 import org.lfdecentralizedtrust.splice.config.IngestionConfig
 import org.lfdecentralizedtrust.splice.environment.{DarResources, RetryProvider}
+import org.lfdecentralizedtrust.splice.environment.ledger.api.{
+  TransactionTreeUpdate,
+  TreeUpdateOrOffsetCheckpoint,
+}
 import org.lfdecentralizedtrust.splice.store.StoreTestBase.testTxLogConfig
 import org.lfdecentralizedtrust.splice.store.db.AcsRowData.HasIndexColumns
 import org.lfdecentralizedtrust.splice.store.{HardLimit, Limit, MultiDomainAcsStore, StoreTestBase}
@@ -116,6 +121,109 @@ class DbAcsStoreIngestionOptionsTest
         )
         times <- archivedTimes(coupon)
       } yield times shouldBe Seq(recordTime.toMicros -> None)
+    }
+  }
+
+  "keepShortLivedRecords" should {
+
+    def inAcs(contract: Contract[?, ?])(implicit store: DbMultiDomainAcsStore[?]) =
+      store.lookupContractById(AppRewardCoupon.COMPANION)(contract.contractId).futureValue
+
+    val recordTime = CantonTimestamp.ofEpochSecond(230)
+    val effectiveAt = CantonTimestamp.ofEpochSecond(200)
+
+    def createAndArchiveTx(
+        coupon: Contract[AppRewardCoupon.ContractId, AppRewardCoupon],
+        offset: Long,
+    ) =
+      mkTx(
+        offset,
+        Seq(toCreatedEvent(coupon, Seq(dsoParty)), toArchivedEvent(coupon)),
+        dummyDomain,
+        effectiveAt.toInstant,
+        recordTime = recordTime.toInstant,
+      )
+
+    "archive a record created and archived in one transaction" in {
+      implicit val store: DbMultiDomainAcsStore[?] = mkStore(
+        2,
+        AcsArchiveConfig(
+          archiveTableName,
+          AcsArchiveConfig.defaultBaseColumns,
+          storeArchivedAtLet = true,
+          keepShortLivedRecords = true,
+        ),
+      )
+      val coupon = c(3)
+      for {
+        _ <- initWithAcs()
+        _ <- dummyDomain.ingest(createAndArchiveTx(coupon, _))
+        times <- archivedTimes(coupon)
+      } yield {
+        times shouldBe Seq(recordTime.toMicros -> Some(effectiveAt.toMicros))
+        inAcs(coupon) shouldBe None
+      }
+    }
+
+    "archive a record created and archived in two transactions of one batch" in {
+      implicit val store: DbMultiDomainAcsStore[?] = mkStore(
+        3,
+        AcsArchiveConfig(
+          archiveTableName,
+          AcsArchiveConfig.defaultBaseColumns,
+          storeArchivedAtLet = true,
+          keepShortLivedRecords = true,
+        ),
+      )
+      val coupon = c(4)
+      def createTx = mkCreateTx(
+        nextOffset(),
+        Seq(coupon),
+        effectiveAt.toInstant,
+        Seq(dsoParty),
+        dummyDomain,
+        "",
+      )
+      def archiveTx = mkTx(
+        nextOffset(),
+        Seq(toArchivedEvent(coupon)),
+        dummyDomain,
+        effectiveAt.toInstant,
+        recordTime = recordTime.toInstant,
+      )
+      for {
+        _ <- initWithAcs()
+        // one repeated-ingestion warning per transaction in the batch
+        _ <- withoutRepeatedIngestionWarning(
+          store.testIngestionSink.underlying.ingestUpdateBatch(
+            NonEmptyList.of(
+              TreeUpdateOrOffsetCheckpoint.Update(TransactionTreeUpdate(createTx), dummyDomain),
+              TreeUpdateOrOffsetCheckpoint.Update(TransactionTreeUpdate(archiveTx), dummyDomain),
+            )
+          ),
+          maxCount = 2,
+        )
+        times <- archivedTimes(coupon)
+      } yield {
+        times shouldBe Seq(recordTime.toMicros -> Some(effectiveAt.toMicros))
+        inAcs(coupon) shouldBe None
+      }
+    }
+
+    "skip a record created and archived in one transaction when it is off" in {
+      implicit val store: DbMultiDomainAcsStore[?] = mkStore(
+        4,
+        AcsArchiveConfig(archiveTableName, AcsArchiveConfig.defaultBaseColumns),
+      )
+      val coupon = c(5)
+      for {
+        _ <- initWithAcs()
+        _ <- dummyDomain.ingest(createAndArchiveTx(coupon, _))
+        times <- archivedTimes(coupon)
+      } yield {
+        times shouldBe empty
+        inAcs(coupon) shouldBe None
+      }
     }
   }
 

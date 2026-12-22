@@ -1166,7 +1166,7 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
             "clearDataForCurrentMigrationId.deleteAcs",
           )
         nArchive <- acsArchiveConfigOpt match {
-          case Some(AcsArchiveConfig(archiveTableName, _, _)) =>
+          case Some(AcsArchiveConfig(archiveTableName, _, _, _)) =>
             storage.update(
               sqlu"delete from #$archiveTableName where store_id = $acsStoreId and migration_id = $domainMigrationId",
               "clearDataForCurrentMigrationId.deleteArchive",
@@ -1391,18 +1391,22 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
     )(implicit tc: TraceContext) = {
       val summary = MutableIngestionSummary.empty
 
-      val workTodo: Seq[OperationToDo] = trees.batch
+      // Records created and archived within one tree or batch are normally never stored (see below).
+      // With keepShortLivedRecords they are kept, so they can be inserted and moved to the archive.
+      val keepShortLived = acsArchiveConfigOpt.exists(_.keepShortLivedRecords)
+
+      val opsPerTree: Seq[Vector[(String, OperationToDo)]] = trees.batch
         .filter(_.synchronizerId == synchronizerId)
         .map(tree =>
           Trees
             .foldTree(
               tree.tree,
-              VectorMap.empty[String, OperationToDo],
+              Vector.empty[(String, OperationToDo)],
             )(
               onCreate = (st, ev, _) => {
                 if (contractFilter.contains(ev)) {
                   contractFilter.ensureStakeholderOf(ev)
-                  st + (ev.getContractId -> Insert(ev))
+                  st :+ (ev.getContractId -> Insert(ev))
                 } else {
                   summary.numFilteredCreatedEvents += 1
                   st
@@ -1410,7 +1414,7 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
               },
               onExercise = (st, ev, _) => {
                 if (ev.isConsuming && contractFilter.shouldArchive(ev)) {
-                  st + (ev.getContractId -> Delete(
+                  st :+ (ev.getContractId -> Delete(
                     ev,
                     tree.tree.getRecordTime,
                     tree.tree.getEffectiveAt,
@@ -1421,16 +1425,23 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
               },
             )
         )
-        // optimization: a delete on a contract cancels-out with the corresponding insert
-        .foldLeft(VectorMap.empty[String, OperationToDo]) { case (acc, treeOps) =>
-          val (toRemove, toAdd) = treeOps.partition {
-            case (contractId, Delete(_, _, _)) if acc.contains(contractId) => true
-            case _ => false
-          }
-          (acc -- toRemove.keys) ++ toAdd
-        }
-        .values
-        .toSeq
+
+      val workTodo: Seq[OperationToDo] =
+        if (keepShortLived) opsPerTree.flatMap(_.map(_._2))
+        else
+          opsPerTree
+            // a delete on a contract overwrites the insert of the same contract within a tree
+            .map(VectorMap.from(_))
+            // optimization: a delete on a contract cancels-out with the corresponding insert
+            .foldLeft(VectorMap.empty[String, OperationToDo]) { case (acc, treeOps) =>
+              val (toRemove, toAdd) = treeOps.partition {
+                case (contractId, Delete(_, _, _)) if acc.contains(contractId) => true
+                case _ => false
+              }
+              (acc -- toRemove.keys) ++ toAdd
+            }
+            .values
+            .toSeq
 
       val txLogEntries: Seq[(Instant, (TXE, lang.Long, SynchronizerId))] = trees.batch
         // do not parse events imported from acs
@@ -1637,7 +1648,7 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
         case Some(deletes) =>
           DBIO.sequence(deletes.grouped(ingestionConfig.maxDeletesPerStatement).map { deletes =>
             val performDeleteSql = acsArchiveConfigOpt match {
-              case Some(AcsArchiveConfig(archiveTableName, baseColumns, true)) =>
+              case Some(AcsArchiveConfig(archiveTableName, baseColumns, true, _)) =>
                 val values = deletes.map { d =>
                   val cid = lengthLimited(d.evt.getContractId)
                   val archivedAt = CantonTimestamp.assertFromInstant(d.recordTime).toMicros
@@ -1658,7 +1669,7 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
                   SELECT * FROM deleted
                   RETURNING contract_id
                 """).toActionBuilder.as[String]
-              case Some(AcsArchiveConfig(archiveTableName, baseColumns, false)) =>
+              case Some(AcsArchiveConfig(archiveTableName, baseColumns, false, _)) =>
                 val valuesPairs = deletes.map { d =>
                   val cid = lengthLimited(d.evt.getContractId)
                   val archivedAt = CantonTimestamp.assertFromInstant(d.recordTime).toMicros
