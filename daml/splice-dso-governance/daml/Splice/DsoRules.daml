@@ -1412,7 +1412,7 @@ template DsoRules with
           pure $ do
             nodeConfig <- Map.lookup synchronizerId nodeState.state.synchronizerNodes
             scan <- nodeConfig.scan
-            if scan.publicUrl == "" then None else Some scan.publicUrl
+            if isPublishableScanUrl scan.publicUrl then Some scan.publicUrl else None
         credentialCid <- publishRegistryCredential dso (List.dedupSort (catOptionals optUrls))
           oldCredentialCid externalPartyConfigStateCid
         return DsoRules_PublishRegistryCredentialResult with credentialCid
@@ -2227,6 +2227,16 @@ createPerSvPartyContracts dso newSvParty newSvName synchronizerNodes amuletPrice
     svName = newSvName
     state = NodeState with
       synchronizerNodes
+
+-- | Whether a Scan URL from an SV node state goes into the registry credential.
+-- The credential joins the URLs with commas, so a URL with a comma would read as
+-- several Scans. The length cap keeps the joined value within the claim limit.
+isPublishableScanUrl : Text -> Bool
+isPublishableScanUrl url =
+  url /= "" && not ("," `T.isInfixOf` url) && T.length url <= maxPublishedScanUrlLength
+
+maxPublishedScanUrlLength : Int
+maxPublishedScanUrlLength = 255
 
 getAndValidateSvParty : DsoRules -> Optional Party -> Update Party
 getAndValidateSvParty _ None = fail "no SV party provided"
