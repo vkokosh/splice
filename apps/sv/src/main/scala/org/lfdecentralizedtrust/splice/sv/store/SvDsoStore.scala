@@ -1194,6 +1194,18 @@ trait SvDsoStore
       ignoredPartyFields = Seq("receiver", "provider"),
     )
 
+  def listExpiredCredentialRecords(
+      unavailablePartiesStore: Option[UnavailablePartiesStore]
+  ): ListExpiredContracts[
+    splice.credentials.CredentialRecord.ContractId,
+    splice.credentials.CredentialRecord,
+  ] =
+    multiDomainAcsStore.listExpiredFromPayloadExpiry(
+      splice.credentials.CredentialRecord.COMPANION,
+      unavailablePartiesStore,
+      ignoredPartyFields = Seq("issuer", "holder"),
+    )
+
   def getExternalPartyAmuletRules()(implicit
       tc: TraceContext
   ): Future[ContractWithState[
@@ -1701,6 +1713,18 @@ object SvDsoStore {
             contract,
             contractExpiresAt = Some(Timestamp.assertFromInstant(contract.payload.expiresAt)),
           )
+      },
+      mkFilter(splice.credentials.CredentialRecord.COMPANION)(
+        co => co.payload.dso == dso,
+        versionGuard = { case (pkgVersionSupport, now) =>
+          (tc) =>
+            pkgVersionSupport.supportsCredentialRegistry(Seq(dsoParty), Seq(dsoParty), now)(tc)
+        },
+      ) { contract =>
+        DsoAcsStoreRowData(
+          contract,
+          contractExpiresAt = Some(Timestamp.assertFromInstant(contract.payload.expiresAt)),
+        )
       },
       mkFilter(splice.externalpartyconfigstate.ExternalPartyConfigState.COMPANION)(
         co => co.payload.dso == dso,

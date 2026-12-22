@@ -136,6 +136,26 @@ trait PackageVersionSupport extends NamedLogging {
     )
   }
 
+  // The credential registry needs both packages: CredentialRecord is in splice-amulet,
+  // the DsoRules choices that expire records and publish the registry credential are in splice-dso-governance.
+  def supportsCredentialRegistry(
+      amuletParties: Seq[PartyId],
+      dsoGovernanceParties: Seq[PartyId],
+      now: CantonTimestamp,
+  )(implicit
+      tc: TraceContext
+  ): Future[FeatureSupport] =
+    isDarSupported(
+      Seq(
+        PackageIdResolver.Package.SpliceDsoGovernance -> dsoGovernanceParties,
+        PackageIdResolver.Package.SpliceAmulet -> amuletParties,
+      ),
+      now,
+      DarResources.amulet,
+      DarResources.amulet_0_1_27,
+      ignoreRedundantCheck = false,
+    )
+
   // Synonym for supports24hSubmissionDelay as both features were introduced in amulet_0_1_17
 
   def supportsExpireTransferInstructions(

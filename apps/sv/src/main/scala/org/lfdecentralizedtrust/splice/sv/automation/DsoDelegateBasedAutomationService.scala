@@ -144,6 +144,14 @@ class DsoDelegateBasedAutomationService(
       )
     )
     registerTrigger(
+      new ExpiredCredentialRecordTrigger(
+        triggerContext,
+        svTaskContext,
+        config,
+        unavailablePartiesStore,
+      )
+    )
+    registerTrigger(
       new ExpiredAnsSubscriptionTrigger(
         triggerContext,
         svTaskContext,
@@ -292,6 +300,7 @@ object DsoDelegateBasedAutomationService extends AutomationServiceCompanion {
     aTrigger[AnsSubscriptionRenewalPaymentTrigger],
     aTrigger[ExpiredAnsEntryTrigger],
     aTrigger[ExpireTransferPreapprovalsTrigger],
+    aTrigger[ExpiredCredentialRecordTrigger],
     aTrigger[ExpiredAnsSubscriptionTrigger],
     aTrigger[TerminatedSubscriptionTrigger],
     aTrigger[MergeSvRewardStateContractsTrigger],
