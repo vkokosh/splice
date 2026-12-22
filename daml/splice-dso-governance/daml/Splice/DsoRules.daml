@@ -10,7 +10,7 @@ import DA.Assert
 import DA.Either (partitionEithers)
 import DA.Foldable (forA_, all)
 import DA.List as List hiding (all)
-import DA.Optional (isNone, fromSome, fromOptional, isSome)
+import DA.Optional (catOptionals, isNone, fromSome, fromOptional, isSome)
 import qualified DA.Map as Map
 import DA.TextMap (TextMap)
 import qualified DA.Set as Set
@@ -20,6 +20,7 @@ import DA.Time
 import Splice.Amulet
 import Splice.Amulet.RewardAccountingV2 qualified as RewardAccountingV2
 import Splice.AmuletRules
+import Splice.Credentials (CredentialRecord, Credential_Expire(..), publishRegistryCredential)
 import Splice.ExternalPartyAmuletRules
 import Splice.GovernanceLock
 import Splice.GovernanceLock.Substitution
@@ -291,6 +292,13 @@ data DsoRules_Amulet_ExpireResult = DsoRules_Amulet_ExpireResult with
 
 data DsoRules_Amulet_ExpireV2Result = DsoRules_Amulet_ExpireV2Result with
     expireSum : AmuletExpireV2Summary
+  deriving (Serializable)
+
+data DsoRules_Credential_ExpireResult = DsoRules_Credential_ExpireResult {}
+  deriving (Serializable)
+
+data DsoRules_PublishRegistryCredentialResult = DsoRules_PublishRegistryCredentialResult with
+    credentialCid : ContractId CredentialRecord
   deriving (Serializable)
 
 data DsoRules_LockedAmulet_ExpireAmuletResult = DsoRules_LockedAmulet_ExpireAmuletResult with
@@ -1369,6 +1377,45 @@ template DsoRules with
         result <- exercise cid choiceArg
         return DsoRules_Amulet_ExpireV2Result with
           expireSum = result.expireSum
+
+    nonconsuming choice DsoRules_Credential_Expire : DsoRules_Credential_ExpireResult
+      with
+        cid : ContractId CredentialRecord
+        sv : Optional Party
+      controller sv
+      do
+        _ <- getAndValidateSvParty this sv
+        void $ fetchChecked (ForDso with dso) cid
+        _ <- exercise cid Credential_Expire with actor = dso
+        return DsoRules_Credential_ExpireResult
+
+    -- Publish the credential that makes the registry of the SVs discoverable, with the Scan URLs
+    -- that the SVs set in their node configs for the active synchronizer.
+    -- The URLs are read from the node state of every SV, so the calling SV cannot change them.
+    nonconsuming choice DsoRules_PublishRegistryCredential : DsoRules_PublishRegistryCredentialResult
+      with
+        svNodeStateCids : Map.Map Party (ContractId SvNodeState)
+          -- ^ The node state of every SV.
+        oldCredentialCid : Optional (ContractId CredentialRecord)
+          -- ^ The credential to replace, if one was published before.
+        externalPartyConfigStateCid : ContractId ExternalPartyConfigState
+          -- ^ Any current config snapshot, for the free period of the registry.
+        sv : Optional Party
+      controller sv
+      do
+        _ <- getAndValidateSvParty this sv
+        require "Node states of exactly the current SVs" (Map.keys svNodeStateCids == Map.keys svs)
+        let synchronizerId = config.decentralizedSynchronizer.activeSynchronizerId
+        optUrls <- forA (Map.toList svs) $ \(svParty, info) -> do
+          let nodeStateCid = fromSome (Map.lookup svParty svNodeStateCids)
+          nodeState <- fetchChecked (ForSvNode with dso; sv = svParty; svName = info.name) nodeStateCid
+          pure $ do
+            nodeConfig <- Map.lookup synchronizerId nodeState.state.synchronizerNodes
+            scan <- nodeConfig.scan
+            if scan.publicUrl == "" then None else Some scan.publicUrl
+        credentialCid <- publishRegistryCredential dso (List.dedupSort (catOptionals optUrls))
+          oldCredentialCid externalPartyConfigStateCid
+        return DsoRules_PublishRegistryCredentialResult with credentialCid
 
     nonconsuming choice DsoRules_LockedAmulet_ExpireAmulet : DsoRules_LockedAmulet_ExpireAmuletResult
       with
