@@ -6,10 +6,14 @@ package org.lfdecentralizedtrust.splice.store.db
 /** Configuration for archiving deleted ACS rows into a separate table.
   * @param archiveTableName The name of the archive table to copy deleted rows into.
   * @param baseColumns Comma-separated column names to copy from the ACS table to the archive table.
+  * @param storeArchivedAtLet Whether to also store the ledger effective time of the archiving
+  *                           transaction, in the column archived_at_let, next to its record time
+  *                           in archived_at.
   */
 case class AcsArchiveConfig(
     archiveTableName: String,
     baseColumns: String,
+    storeArchivedAtLet: Boolean = false,
 )
 
 object AcsArchiveConfig {
