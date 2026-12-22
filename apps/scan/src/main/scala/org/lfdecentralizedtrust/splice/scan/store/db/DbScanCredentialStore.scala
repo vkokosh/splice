@@ -15,6 +15,7 @@ import org.lfdecentralizedtrust.splice.scan.store.ScanCredentialStore
 import org.lfdecentralizedtrust.splice.store.Limit
 import org.lfdecentralizedtrust.splice.store.db.{
   AcsArchiveConfig,
+  DbAcsArchivePruner,
   DbAppStore,
   DbMultiDomainAcsStore,
   StoreDescriptor,
@@ -128,4 +129,11 @@ class DbScanCredentialStore private (
 
   override def lastIngestedRecordTime: Option[CantonTimestamp] =
     multiDomainAcsStore.lastIngestedRecordTimes.get(key.synchronizerId)
+
+  private val pruner =
+    new DbAcsArchivePruner(multiDomainAcsStore, DbScanCredentialStore.acsArchiveConfig)
+
+  override def pruneArchivedBefore(cutoff: CantonTimestamp, batchSize: Int)(implicit
+      tc: TraceContext
+  ): Future[Long] = pruner.pruneArchivedBefore(cutoff, batchSize)
 }

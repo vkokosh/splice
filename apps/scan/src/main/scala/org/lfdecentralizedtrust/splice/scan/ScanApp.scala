@@ -432,6 +432,7 @@ class ScanApp(
         participantAdminConnection,
         synchronizerId,
       )
+      _ = automation.registerPruneCredentialStoreTrigger(credentialStore, credentialTimeModel)
       verdictAutomation = new ScanVerdictAutomationService(
         config,
         syncNodes,

@@ -346,6 +346,50 @@ class DbScanCredentialStoreTest extends StoreTestBase with SplicePostgresTest wi
       }
     }
 
+    "prune the archived records older than the cutoff with their filter rows" in {
+      val store = mkStore("a")
+      def cl(n: Int) = Seq(claim("name"), claim(s"p$n"))
+      val old1 = record(1, cl(1), ts(100))
+      val old2 = record(2, cl(2), ts(100))
+      val newer = record(3, cl(3), ts(100))
+      val atCutoff = record(4, cl(4), ts(100))
+      val active = record(5, cl(5), ts(100))
+      def ids(rows: Seq[String]) = rows.map(_.takeWhile(_ != '|')).toSet
+      for {
+        _ <- initWithAcs()(store.multiDomainAcsStore)
+        _ <- ingestEach(
+          store,
+          Seq(
+            createTx(old1, ts(100), ts(101)),
+            createTx(old2, ts(100), ts(101)),
+            createTx(newer, ts(100), ts(101)),
+            createTx(atCutoff, ts(100), ts(101)),
+            createTx(active, ts(100), ts(101)),
+            archiveTx(old1, ts(200), ts(201)),
+            archiveTx(old2, ts(210), ts(211)),
+            archiveTx(newer, ts(400), ts(401)),
+            archiveTx(atCutoff, ts(300), ts(301)),
+          ),
+        )
+        before <- normalizedContents(store)
+        _ <- store.pruneArchivedBefore(ts(300), batchSize = 1)
+        after <- normalizedContents(store)
+      } yield {
+        before.active should have size 1
+        before.archived should have size 4
+        before.filter should have size 2
+        before.filterArchived should have size 8
+        after.active shouldBe before.active
+        after.filter shouldBe before.filter
+        // archived_at_let < cutoff is deleted: old1 and old2 go, atCutoff and newer stay
+        val kept = Set(atCutoff, newer).map(_.contractId.contractId)
+        after.archived should have size 2
+        ids(after.archived) shouldBe kept
+        after.filterArchived should have size 4
+        ids(after.filterArchived) shouldBe kept
+      }
+    }
+
     "record the store start time with the first transaction" in {
       val store = mkStore("a")
       val r = record(1, Seq(claim("name")), ts(100))

@@ -162,6 +162,20 @@ class ScanAutomationService(
       )
     )
 
+  def registerPruneCredentialStoreTrigger(
+      store: ScanCredentialStore,
+      timeModel: CredentialStoreTimeModel,
+  ): Unit =
+    registerTrigger(
+      new PruneCredentialStoreTrigger(
+        store,
+        timeModel,
+        config.credentialStore.archiveRetention,
+        config.credentialStore.pruneBatchSize,
+        triggerContext,
+      )
+    )
+
   if (config.updateHistoryBackfillEnabled) {
     registerTrigger(
       new ScanHistoryBackfillingTrigger(

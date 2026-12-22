@@ -37,6 +37,13 @@ trait ScanCredentialStore extends AppStore {
   /** The highest record time that the store ingested. */
   def lastIngestedRecordTime: Option[CantonTimestamp]
 
+  /** Deletes the archived records (with their filter rows) with an archived_at_let before `cutoff`,
+    * in batches of `batchSize`. Returns the number of deleted records.
+    */
+  def pruneArchivedBefore(cutoff: CantonTimestamp, batchSize: Int)(implicit
+      tc: TraceContext
+  ): Future[Long]
+
   override lazy val acsContractFilter: MultiDomainAcsStore.ContractFilter[
     ScanCredentialStoreRowData,
     AcsInterfaceViewRowData.NoInterfacesIngested,
