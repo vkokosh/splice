@@ -73,6 +73,7 @@ import org.lfdecentralizedtrust.splice.scan.store.{
   ScanEventStore,
   ScanKeyValueProvider,
   ScanKeyValueStore,
+  ScanCredentialStore,
   ScanRewardsReferenceStore,
   ScanStore,
 }
@@ -406,6 +407,20 @@ class ScanApp(
         automation.registerRewardComputationTrigger(rewardsReferenceStore)
         automation.registerPruneRewardAccountingTrigger(rewardsReferenceStore, scanVerdictStore)
       }
+      credentialStore <- ScanCredentialStore(
+        key = ScanCredentialStore.Key(
+          dsoParty = dsoParty,
+          synchronizerId = synchronizerId,
+        ),
+        storage,
+        loggerFactory,
+        retryProvider,
+        domainMigrationId,
+        participantId,
+        config.automation.ingestion,
+        config.parameters.defaultLimit,
+      )
+      _ = automation.registerCredentialStoreIngestion(credentialStore)
       verdictAutomation = new ScanVerdictAutomationService(
         config,
         syncNodes,
@@ -579,6 +594,7 @@ class ScanApp(
         verdictAutomation,
         scanEventStore,
         rewardsReferenceStore,
+        credentialStore,
         loggerFactory.getTracedLogger(ScanApp.State.getClass),
         timeouts,
         bftSequencersWithAdminConnections.map(_._1),
@@ -654,6 +670,7 @@ object ScanApp {
       verdictAutomation: ScanVerdictAutomationService,
       eventStore: ScanEventStore,
       rewardsReferenceStore: ScanRewardsReferenceStore,
+      credentialStore: ScanCredentialStore,
       logger: TracedLogger,
       timeouts: ProcessingTimeout,
       bftSequencersAdminConnections: Seq[SequencerAdminConnection],
@@ -675,6 +692,7 @@ object ScanApp {
             verdictAutomation,
             store,
             rewardsReferenceStore,
+            credentialStore,
             storage,
             synchronizerNodes.current,
             participantAdminConnection,

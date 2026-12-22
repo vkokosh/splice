@@ -90,6 +90,13 @@ trait AcsJdbcTypes extends JdbcTypes {
     (ts: Option[Timestamp], pp: PositionedParameters) =>
       SetParameter.SetLongOption.apply(ts.map(_.micros), pp)
 
+  protected implicit lazy val uuidSetParameter: SetParameter[java.util.UUID] =
+    (uuid: java.util.UUID, pp: PositionedParameters) => pp.setObject(uuid, java.sql.Types.OTHER)
+
+  protected implicit lazy val uuidSetParameterOption: SetParameter[Option[java.util.UUID]] =
+    (uuid: Option[java.util.UUID], pp: PositionedParameters) =>
+      uuid.fold(pp.setNull(java.sql.Types.OTHER))(uuidSetParameter(_, pp))
+
   protected implicit def contractIdJdbcType[T]: JdbcType[ContractId[T]] =
     MappedColumnType.base[ContractId[T], String](_.contractId, new ContractId[T](_))
 

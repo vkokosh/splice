@@ -23,6 +23,7 @@ import org.lfdecentralizedtrust.splice.store.{DomainTimeSynchronization, UpdateH
 import org.lfdecentralizedtrust.splice.scan.store.{
   AcsSnapshotStore,
   AppActivityStore,
+  ScanCredentialStore,
   ScanRewardsReferenceStore,
   ScanStore,
 }
@@ -118,6 +119,23 @@ class ScanAutomationService(
       new UpdateIngestionService(
         rewardsReferenceStore.getClass.getSimpleName,
         rewardsReferenceStore.multiDomainAcsStore.ingestionSink,
+        connection(SpliceLedgerConnectionPriority.High),
+        config.automation,
+        triggerContext.clock,
+        backoffClock = triggerContext.pollingClock,
+        triggerContext.retryProvider,
+        packageVersionSupport,
+        triggerContext.loggerFactory,
+      )
+    )
+
+  def registerCredentialStoreIngestion(
+      credentialStore: ScanCredentialStore
+  ): Unit =
+    registerService(
+      new UpdateIngestionService(
+        credentialStore.getClass.getSimpleName,
+        credentialStore.multiDomainAcsStore.ingestionSink,
         connection(SpliceLedgerConnectionPriority.High),
         config.automation,
         triggerContext.clock,

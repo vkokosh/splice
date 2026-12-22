@@ -81,6 +81,7 @@ abstract class DbAppStore(
     synchronizerId: SynchronizerId,
     ingestionConfig: IngestionConfig,
     acsArchiveConfigOpt: Option[AcsArchiveConfig] = None,
+    persistStoreStartTime: Boolean = false,
 )(implicit
     protected val ec: ExecutionContext,
     templateJsonDecoder: TemplateJsonDecoder,
@@ -111,6 +112,7 @@ abstract class DbAppStore(
       handleIngestionSummary,
       defaultLimit,
       acsArchiveConfigOpt = acsArchiveConfigOpt,
+      persistStoreStartTime = persistStoreStartTime,
     )
 
   override lazy val storeName: String = multiDomainAcsStore.storeName
