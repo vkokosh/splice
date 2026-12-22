@@ -115,7 +115,8 @@ trait SpliceDbTest extends DbTest with BeforeAndAfterAll { this: Suite =>
                 acs_incremental_snapshot,
                 dso_unavailable_parties,
                 votes_store_results,
-                interned_strings
+                interned_strings,
+                acs_store_start_time
             RESTART IDENTITY CASCADE""".asUpdate
           _ <- debugPrintPgActivity()
         } yield (),

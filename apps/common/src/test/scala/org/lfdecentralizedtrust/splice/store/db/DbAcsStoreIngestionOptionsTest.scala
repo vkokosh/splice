@@ -4,6 +4,7 @@
 package org.lfdecentralizedtrust.splice.store.db
 
 import cats.data.NonEmptyList
+import com.daml.ledger.javaapi.data.{OffsetCheckpoint, SynchronizerTime}
 import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.data.CantonTimestamp
@@ -11,6 +12,7 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.resource.DbStorage
 import com.digitalasset.canton.topology.ParticipantId
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.daml.lf.data.Time.Timestamp
 import org.lfdecentralizedtrust.splice.codegen.java.splice.amulet.AppRewardCoupon
 import org.lfdecentralizedtrust.splice.config.IngestionConfig
@@ -45,6 +47,7 @@ class DbAcsStoreIngestionOptionsTest
       archiveConfig: AcsArchiveConfig,
       filter: MultiDomainAcsStore.ContractFilter[? <: AcsRowData, ? <: AcsInterfaceViewRowData] =
         contractFilter,
+      persistStoreStartTime: Boolean = false,
   ): DbMultiDomainAcsStore[?] = {
     val participantId = mkParticipantId("DbAcsStoreIngestionOptionsTest")
     implicit val templateJsonDecoder: TemplateJsonDecoder =
@@ -69,6 +72,7 @@ class DbAcsStoreIngestionOptionsTest
         IngestionConfig(),
         defaultLimit = HardLimit.tryCreate(Limit.DefaultMaxPageSize),
         acsArchiveConfigOpt = Some(archiveConfig),
+        persistStoreStartTime = persistStoreStartTime,
       )
       .futureValue
   }
@@ -394,6 +398,213 @@ class DbAcsStoreIngestionOptionsTest
       } yield {
         before should have size 2
         after shouldBe empty
+      }
+    }
+  }
+
+  "DbAcsArchivePruner" should {
+
+    def pruneStore(id: Int, filterRows: Boolean) = {
+      val config = AcsArchiveConfig(
+        archiveTableName,
+        AcsArchiveConfig.defaultBaseColumns,
+        storeArchivedAtLet = true,
+        filterRows = if (filterRows) Some(filterRowsConfig) else None,
+      )
+      val store =
+        if (filterRows) mkStore(id, config, filterRowsContractFilter) else mkStore(id, config)
+      new DbAcsArchivePruner(store, config)
+    }
+
+    def lets(i: Int): CantonTimestamp = CantonTimestamp.ofEpochSecond(1000L + 100L * i)
+
+    // archives the contracts c(first), ..., c(first + 4) with effective times lets(1), ..., lets(5)
+    def archiveFive(first: Int)(implicit store: DbMultiDomainAcsStore[?]) =
+      for {
+        _ <- initWithAcs()
+        _ <- MonadUtil.sequentialTraverse(1 to 5) { i =>
+          for {
+            _ <- dummyDomain.create(c(first + i - 1))
+            _ <- dummyDomain.archive(
+              c(first + i - 1),
+              txEffectiveAt = lets(i).toInstant,
+              recordTime = lets(i).plusSeconds(10).toInstant,
+            )
+          } yield ()
+        }
+      } yield ()
+
+    def remainingLets(store: DbMultiDomainAcsStore[?]): Future[Seq[Long]] = {
+      import storage.api.jdbcProfile.api.*
+      storage
+        .query(
+          sql"""select archived_at_let from #$archiveTableName
+                where store_id = ${store.acsStoreId} order by archived_at_let""".as[Long],
+          "test.remainingLets",
+        )
+        .failOnShutdown
+    }
+
+    def archivedFilterRowCount(store: DbMultiDomainAcsStore[?]): Future[Seq[Long]] = {
+      import storage.api.jdbcProfile.api.*
+      storage
+        .query(
+          sql"""select archived_at_let from #$filterArchiveTableName
+                where store_id = ${store.acsStoreId} order by archived_at_let""".as[Long],
+          "test.archivedFilterRowLets",
+        )
+        .failOnShutdown
+    }
+
+    "prune the archive before the cutoff in batches" in {
+      val pruner = pruneStore(9, filterRows = false)
+      implicit val store: DbMultiDomainAcsStore[?] = pruner.acsStore
+      for {
+        _ <- archiveFive(10)
+        deleted <- pruner.pruneArchivedBefore(lets(4), batchSize = 2)
+        remaining <- remainingLets(store)
+      } yield {
+        remaining shouldBe Seq(lets(4).toMicros, lets(5).toMicros)
+      }
+    }
+
+    "delete the archived filter rows of the pruned records only" in {
+      val pruner = pruneStore(10, filterRows = true)
+      implicit val store: DbMultiDomainAcsStore[?] = pruner.acsStore
+      for {
+        _ <- archiveFive(20)
+        before <- archivedFilterRowCount(store)
+        deleted <- pruner.pruneArchivedBefore(lets(4), batchSize = 2)
+        after <- archivedFilterRowCount(store)
+      } yield {
+        deleted should (be > 0L and be <= 3L)
+        before should have size 10
+        // two filter rows per record
+        after shouldBe Seq(lets(4), lets(4), lets(5), lets(5)).map(_.toMicros)
+      }
+    }
+
+    "delete nothing when no record qualifies" in {
+      val pruner = pruneStore(11, filterRows = false)
+      implicit val store: DbMultiDomainAcsStore[?] = pruner.acsStore
+      for {
+        _ <- archiveFive(30)
+        deleted <- pruner.pruneArchivedBefore(lets(1), batchSize = 2)
+        remaining <- remainingLets(store)
+      } yield {
+        deleted shouldBe 0L
+        remaining should have size 5
+      }
+    }
+  }
+
+  "persistStoreStartTime" should {
+
+    def mkStartTimeStore(id: Int, persist: Boolean) =
+      mkStore(
+        id,
+        AcsArchiveConfig(archiveTableName, AcsArchiveConfig.defaultBaseColumns),
+        persistStoreStartTime = persist,
+      )
+
+    def startTimeRows(store: DbMultiDomainAcsStore[?]): Future[Seq[Long]] = {
+      import storage.api.jdbcProfile.api.*
+      storage
+        .query(
+          sql"select record_time from acs_store_start_time where store_id = ${store.acsStoreId}"
+            .as[Long],
+          "test.startTimeRows",
+        )
+        .failOnShutdown
+    }
+
+    def createTx(i: Int, offset: Long, recordTime: CantonTimestamp) =
+      mkCreateTx(
+        offset,
+        Seq(c(i)),
+        recordTime.toInstant,
+        Seq(dsoParty),
+        dummyDomain,
+        "",
+        recordTime = recordTime.toInstant,
+      )
+
+    def ingestTx(store: DbMultiDomainAcsStore[?], i: Int, recordTime: CantonTimestamp) =
+      dummyDomain.ingest(offset => createTx(i, offset, recordTime))(store)
+
+    "be empty before any update after the ACS" in {
+      implicit val store: DbMultiDomainAcsStore[?] = mkStartTimeStore(12, persist = true)
+      for {
+        _ <- initWithAcs()
+        startTime <- store.lookupStoreStartTime()
+      } yield startTime shouldBe None
+    }
+
+    "record the record time of the first transaction after the ACS" in {
+      implicit val store: DbMultiDomainAcsStore[?] = mkStartTimeStore(13, persist = true)
+      val r1 = CantonTimestamp.ofEpochSecond(300)
+      val r2 = CantonTimestamp.ofEpochSecond(400)
+      for {
+        _ <- initWithAcs()
+        _ <- ingestTx(store, 40, r1)
+        afterFirst <- store.lookupStoreStartTime()
+        _ <- ingestTx(store, 41, r2)
+        afterSecond <- store.lookupStoreStartTime()
+      } yield {
+        afterFirst shouldBe Some(r1)
+        afterSecond shouldBe Some(r1)
+      }
+    }
+
+    "record the time of the first offset checkpoint when it comes first" in {
+      implicit val store: DbMultiDomainAcsStore[?] = mkStartTimeStore(14, persist = true)
+      val checkpointTime = CantonTimestamp.ofEpochSecond(500)
+      for {
+        _ <- initWithAcs()
+        _ <- store.testIngestionSink.ingestUpdateBatch(
+          NonEmptyList.of(
+            TreeUpdateOrOffsetCheckpoint.Checkpoint(
+              new OffsetCheckpoint(
+                nextOffset(),
+                java.util.List.of(
+                  new SynchronizerTime(
+                    dummyDomain.toProtoPrimitive,
+                    checkpointTime.toInstant,
+                  )
+                ),
+              )
+            )
+          )
+        )
+        startTime <- store.lookupStoreStartTime()
+      } yield startTime shouldBe Some(checkpointTime)
+    }
+
+    "keep the original time after a restart" in {
+      val first = mkStartTimeStore(15, persist = true)
+      val r1 = CantonTimestamp.ofEpochSecond(600)
+      val r2 = CantonTimestamp.ofEpochSecond(700)
+      for {
+        _ <- initWithAcs()(first)
+        _ <- ingestTx(first, 50, r1)
+        // a new store object on the same descriptor, as after a restart: it resumes after the ACS
+        restarted = mkStartTimeStore(15, persist = true)
+        _ <- restarted.testIngestionSink.initialize()
+        _ <- ingestTx(restarted, 51, r2)
+        startTime <- restarted.lookupStoreStartTime()
+      } yield startTime shouldBe Some(r1)
+    }
+
+    "write nothing when it is off" in {
+      implicit val store: DbMultiDomainAcsStore[?] = mkStartTimeStore(16, persist = false)
+      for {
+        _ <- initWithAcs()
+        _ <- ingestTx(store, 60, CantonTimestamp.ofEpochSecond(800))
+        startTime <- store.lookupStoreStartTime()
+        rows <- startTimeRows(store)
+      } yield {
+        startTime shouldBe None
+        rows shouldBe empty
       }
     }
   }

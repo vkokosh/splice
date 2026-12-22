@@ -41,7 +41,7 @@ import com.digitalasset.canton.resource.DbStorage
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.util.ShowUtil.showPretty
 
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import scala.collection.immutable.{Seq, SortedMap, VectorMap}
 import scala.jdk.CollectionConverters.*
 import scala.concurrent.{ExecutionContext, Future, Promise}
@@ -101,6 +101,8 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
       * Requires a TxLog, as the ingestion state of the sinks is tied to the TxLog store.
       */
     additionalIngestionSinks: Seq[AdditionalIngestionSink] = Seq.empty,
+    /** Whether to persist the store start time, see [[lookupStoreStartTime]]. */
+    persistStoreStartTime: Boolean = false,
 )(implicit
     ec: ExecutionContext,
     templateJsonDecoder: TemplateJsonDecoder,
@@ -180,6 +182,21 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
 
   def waitUntilAcsIngested[T](f: => Future[T]): Future[T] =
     waitUntilAcsIngested().flatMap(_ => f)
+
+  /** The store start time (only recorded with `persistStoreStartTime`): the record time of the first
+    * transaction or offset checkpoint of this store's synchronizer that was ingested after the ACS.
+    * The store lacks the archives that happened before its ACS, so this is the earliest time
+    * for which its archive data is complete. None before the first update after the ACS.
+    */
+  def lookupStoreStartTime()(implicit tc: TraceContext): Future[Option[CantonTimestamp]] =
+    futureUnlessShutdownToFuture(
+      storage.query(
+        sql"""select record_time from acs_store_start_time
+              where store_id = $acsStoreId and migration_id = $domainMigrationId"""
+          .as[Long],
+        "lookupStoreStartTime",
+      )
+    ).map(_.headOption.map(CantonTimestamp.assertFromLong))
 
   def waitUntilAcsIngested(): Future[Unit] =
     retryProvider
@@ -1174,6 +1191,13 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
             )
           case None => FutureUnlessShutdown.pure(0)
         }
+        _ <-
+          if (persistStoreStartTime)
+            storage.update(
+              sqlu"delete from acs_store_start_time where store_id = $acsStoreId and migration_id = $domainMigrationId",
+              "clearDataForCurrentMigrationId.deleteStoreStartTime",
+            )
+          else FutureUnlessShutdown.pure(0)
       } yield {
         if (nAcs > 0 || nArchive > 0) {
           logger.warn(
@@ -1243,6 +1267,46 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
       }
     }
 
+    // Set after the first successful write of the store start time in this process, so that
+    // later batches do not add the insert any more.
+    private val storeStartTimeRecorded = new AtomicBoolean(false)
+
+    /** The earliest record time of a transaction or checkpoint of this store's synchronizer in the batch.
+      * Reassignments are ignored.
+      */
+    private def earliestRecordTimeOfStore(
+        batch: NonEmptyList[TreeUpdateOrOffsetCheckpoint]
+    ): Option[CantonTimestamp] =
+      batch.toList.flatMap {
+        case TreeUpdateOrOffsetCheckpoint.Update(update: TransactionTreeUpdate, sid)
+            if sid == synchronizerId =>
+          Seq(CantonTimestamp.assertFromInstant(update.tree.getRecordTime))
+        case checkpoint: TreeUpdateOrOffsetCheckpoint.Checkpoint =>
+          checkpoint.checkpoint.getSynchronizerTimes.asScala.toSeq.collect {
+            case syncTime
+                if SynchronizerId.tryFromString(syncTime.getSynchronizerId) == synchronizerId =>
+              CantonTimestamp.assertFromInstant(syncTime.getRecordTime)
+          }
+        case _ => Seq.empty
+      }.minOption
+
+    /** Records the store start time in the SQL transaction of the first ingested batch. Does nothing
+      * after the first successful write in this process, or if the batch has no update of this store.
+      */
+    private def startTimeAction(
+        earliestRecordTime: Option[CantonTimestamp]
+    ): DBIOAction[?, NoStream, Effect.Write] =
+      earliestRecordTime.filter(_ => !storeStartTimeRecorded.get()) match {
+        case Some(recordTime) =>
+          sql"""insert into acs_store_start_time (store_id, migration_id, record_time)
+                values ($acsStoreId, $domainMigrationId, ${recordTime.toMicros})
+                on conflict do nothing""".asUpdate
+        case None => DBIO.unit
+      }
+
+    private def markStartTimeRecorded(earliestRecordTime: Option[CantonTimestamp]): Unit =
+      if (earliestRecordTime.isDefined) storeStartTimeRecorded.set(true)
+
     override def ingestUpdateBatch(batch: NonEmptyList[TreeUpdateOrOffsetCheckpoint])(implicit
         traceContext: TraceContext
     ): Future[Unit] = {
@@ -1250,12 +1314,18 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
       metrics.batchSize.update(batch.length)
       metrics.ingestionTimePerBatch.timeFuture {
         val steps = batchInsertionSteps(batch)
+        val earliestRecordTime =
+          if (persistStoreStartTime) earliestRecordTimeOfStore(batch) else None
         MonadUtil
           .sequentialTraverse(steps) {
             case batch: IngestTransactionTreesBatch =>
               storage
-                .queryAndUpdate(ingestTransactionTrees(batch), "ingestTransactionTrees")
+                .queryAndUpdate(
+                  ingestTransactionTrees(batch, startTimeAction(earliestRecordTime)),
+                  "ingestTransactionTrees",
+                )
                 .map { summaryState =>
+                  markStartTimeRecorded(earliestRecordTime)
                   transactionsForAdditionalSinks(batch).foreach(transactions =>
                     additionalIngestionSinks.foreach(_.onTransactionCommitted(transactions))
                   )
@@ -1321,10 +1391,15 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
                 }.toMap
               storage
                 .queryAndUpdate(
-                  ingestUpdateAtOffset(offset, DBIO.unit, isOffsetCheckpoint = true),
+                  ingestUpdateAtOffset(
+                    offset,
+                    startTimeAction(earliestRecordTime),
+                    isOffsetCheckpoint = true,
+                  ),
                   "ingestOffsetCheckpoint",
                 )
                 .map { _ =>
+                  markStartTimeRecorded(earliestRecordTime)
                   state
                     .getAndUpdate(s => s.withUpdate(offset, synchronizerIdToRecordTime))
                     .signalWaiters(offset, synchronizerIdToRecordTime)
@@ -1388,7 +1463,8 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
       )
 
     private def ingestTransactionTrees(
-        trees: IngestTransactionTreesBatch
+        trees: IngestTransactionTreesBatch,
+        startTimeAction: DBIOAction[?, NoStream, Effect.Write],
     )(implicit tc: TraceContext) = {
       val summary = MutableIngestionSummary.empty
 
@@ -1488,6 +1564,7 @@ final class DbMultiDomainAcsStore[TXE] private[db] (
           )
         }*)
         _ <- DBIO.seq(additionalIngestionActions.map(_.action)*)
+        _ <- startTimeAction
         _ <- DBIO.seq(synchronizerIdsToMinRecordTime.toSeq.map {
           case (synchronizerId, recordTime) =>
             doInitializeFirstIngestedUpdate(
@@ -1955,6 +2032,7 @@ object DbMultiDomainAcsStore {
       defaultLimit: Limit,
       acsArchiveConfigOpt: Option[AcsArchiveConfig] = None,
       additionalIngestionSinks: Seq[AdditionalIngestionSink] = Seq.empty,
+      persistStoreStartTime: Boolean = false,
   )(implicit
       ec: ExecutionContext,
       templateJsonDecoder: TemplateJsonDecoder,
@@ -1981,6 +2059,7 @@ object DbMultiDomainAcsStore {
         defaultLimit,
         acsArchiveConfigOpt,
         additionalIngestionSinks,
+        persistStoreStartTime,
       )
     }
 
