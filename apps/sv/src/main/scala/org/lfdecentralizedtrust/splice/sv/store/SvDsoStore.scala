@@ -1206,6 +1206,16 @@ trait SvDsoStore
       ignoredPartyFields = Seq("issuer", "holder"),
     )
 
+  /** Credential records held by the DSO party, which include the registry credential that
+    * publishes the Scan URLs. Normally one; more after concurrent publications.
+    */
+  def listDsoHeldCredentialRecords()(implicit tc: TraceContext): Future[Seq[
+    AssignedContract[
+      splice.credentials.CredentialRecord.ContractId,
+      splice.credentials.CredentialRecord,
+    ]
+  ]]
+
   def getExternalPartyAmuletRules()(implicit
       tc: TraceContext
   ): Future[ContractWithState[
@@ -1724,6 +1734,8 @@ object SvDsoStore {
         DsoAcsStoreRowData(
           contract,
           contractExpiresAt = Some(Timestamp.assertFromInstant(contract.payload.expiresAt)),
+          // The indexed wallet_party column holds the holder, to find the registry credential of the DSO.
+          walletParty = Some(PartyId.tryFromProtoPrimitive(contract.payload.holder)),
         )
       },
       mkFilter(splice.externalpartyconfigstate.ExternalPartyConfigState.COMPANION)(

@@ -56,6 +56,7 @@ import org.lfdecentralizedtrust.splice.store.{
   Limit,
   LimitHelpers,
   MultiDomainAcsStore,
+  PageLimit,
   UnavailablePartiesStore,
 }
 import org.lfdecentralizedtrust.splice.sv.store.{AppRewardCouponsSum, SvDsoStore, SvStore}
@@ -777,6 +778,31 @@ class DbSvDsoStore private (
         )
       } yield assignedContractFromRow(ClosedMiningRound.COMPANION)(result)).value
     }
+
+  override def listDsoHeldCredentialRecords()(implicit tc: TraceContext): Future[Seq[
+    AssignedContract[
+      splice.credentials.CredentialRecord.ContractId,
+      splice.credentials.CredentialRecord,
+    ]
+  ]] = {
+    val limit = PageLimit.tryCreate(100)
+    for {
+      result <- storage
+        .query(
+          selectFromAcsTableWithState(
+            DsoTables.acsTableName,
+            acsStoreId,
+            domainMigrationId,
+            splice.credentials.CredentialRecord.COMPANION,
+            additionalWhere = sql"""
+              and wallet_party = ${key.dsoParty}""",
+            orderLimit = sql"""limit ${sqlLimit(limit)}""",
+          ),
+          "listDsoHeldCredentialRecords",
+        )
+      limited = applyLimit("listDsoHeldCredentialRecords", limit, result)
+    } yield limited.map(assignedContractFromRow(splice.credentials.CredentialRecord.COMPANION)(_))
+  }
 
   override def listOldestSummarizingMiningRounds(limit: Limit = defaultLimit)(implicit
       tc: TraceContext
